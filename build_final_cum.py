@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from icn_utils.data_loader import load_daily_month, process_raw
+from icn_utils.data_loader import load_daily_month, load_dest, process_raw
 
 BASE = Path(__file__).resolve().parent
 DAILY_DIR = BASE / "Daily_Data"
@@ -44,7 +44,7 @@ def main(argv: list[str]) -> int:
         sys.stderr.write(f"FATAL: Daily_Data has no rows for {yyyymm}\n")
         return 1
 
-    dest_df = pd.read_table(DEST_PATH)
+    dest_df = load_dest(DEST_PATH)
     df = process_raw(raw, dest_df)
     df = df[(df["YYYY"] == y) & (df["MM"] == m)]
     df = df.drop_duplicates("Flight_Key")

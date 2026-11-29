@@ -140,8 +140,19 @@ def process_raw(raw_df, dest_df):
     )
     df = df.sort_values(["_natural_key", "priority"]).drop_duplicates("_natural_key", keep="first")
     df = df.drop(columns=["priority", "_dedup_key", "_norm_fid", "_natural_key"])
-    df = pd.merge(df, dest_df, on="목적지", how="left")
-    return df
+    return attach_dest(df, dest_df)
+
+
+def load_dest(path):
+    """도착지 매핑 로드. 손으로 고친 파일에 같은 도착지가 여러 줄이면 merge 시
+    편수가 배로 늘어나므로 마지막 줄만 사용한다."""
+    return pd.read_table(path).drop_duplicates("목적지", keep="last")
+
+
+def attach_dest(df, dest_df):
+    """현재 매핑(국가·지역)을 붙인다. 이미 붙어 있던 매핑 컬럼은 버리고 새로 붙인다."""
+    df = df.drop(columns=[c for c in dest_df.columns if c != "목적지" and c in df.columns])
+    return pd.merge(df, dest_df, on="목적지", how="left")
 
 
 def build_current_month(daily_dir, dest_df, service_key, year, month, raw_api=None):
@@ -183,7 +194,9 @@ def build_previous_month(final_dir, daily_dir, dest_df, year, month, *, raw_api,
             if "DD" in df.columns and len(df) > 0:
                 cum_max_dd = int(df["DD"].max())
                 if cum_max_dd >= last_dom:
-                    return df
+                    # cum pkl의 국가·지역은 생성 시점 매핑으로 굳어 있다 → 현재 매핑으로 다시 붙인다
+                    # (신규 도착지를 추가해도 지난달이 미매핑으로 남던 문제, 2026-11-29)
+                    return attach_dest(df, dest_df)
                 logger.info(
                     "partial cum pkl for %s detected (max DD=%d < last_dom=%d) — "
                     "falling back to Daily+API",

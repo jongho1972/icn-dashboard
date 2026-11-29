@@ -36,9 +36,10 @@ from icn_utils.aggregator import (
     pct, prepare, rows_to_df,
 )
 from icn_utils.data_loader import (
-    build_current_month, build_previous_month, fetch_recent,
+    attach_dest, build_current_month, build_previous_month, fetch_recent,
     load_daily_month, load_final_month, process_raw,
 )
+from icn_utils.data_loader import load_dest as _load_dest
 
 load_dotenv()
 
@@ -131,7 +132,7 @@ def _save_disk_cache(snapshot: dict | None = None) -> None:
 
 # ---------- 집계 ----------
 def load_dest():
-    return pd.read_table(DEST_PATH)
+    return _load_dest(DEST_PATH)
 
 
 def _latest_available_date() -> date:
@@ -755,8 +756,8 @@ class AddDestRequest(BaseModel):
     entries: list[DestEntry] = Field(..., min_length=1)
 
 
-def _github_append(entries: list[DestEntry], token: str) -> dict:
-    """GitHub Contents API로 항공편목적지.txt 수정 커밋."""
+def _github_append(entries: list[DestEntry], token: str) -> tuple[int, str]:
+    """GitHub Contents API로 항공편목적지.txt 수정 커밋. 반환: (추가 개수, 커밋 sha)."""
     headers = {
         "Authorization": f"Bearer {token}",
         "Accept": "application/vnd.github+json",
@@ -771,20 +772,27 @@ def _github_append(entries: list[DestEntry], token: str) -> dict:
 
     # 2) 신규 라인 append
     lines = current.rstrip("\n").split("\n")
+    existing = {ln.split("\t", 1)[0] for ln in lines}
+    new_lines = []
     for e in entries:
-        lines.append(f"{e.destination}\t{e.country}\t{e.region}")
+        if e.destination not in existing:  # 이미 있는 도착지는 다시 넣지 않음
+            new_lines.append(f"{e.destination}\t{e.country}\t{e.region}")
+            existing.add(e.destination)
+    if not new_lines:
+        return 0, ""  # 추가할 것 없음 → 커밋·재배포 생략
+    lines += new_lines
     new_content = "\n".join(lines) + "\n"
 
     # 3) PUT 으로 커밋
     body = {
-        "message": f"data: 신규 도착지 {len(entries)}개 추가",
+        "message": f"data: 신규 도착지 {len(new_lines)}개 추가",
         "content": base64.b64encode(new_content.encode("utf-8")).decode("ascii"),
         "sha": sha,
         "branch": GH_BRANCH,
     }
     r2 = requests.put(GH_API, headers=headers, json=body, timeout=20)
     r2.raise_for_status()
-    return r2.json()
+    return len(new_lines), (r2.json().get("commit") or {}).get("sha", "")
 
 
 @app.get("/api/destinations-health")
@@ -826,10 +834,10 @@ def add_destinations(req: AddDestRequest):
         raise HTTPException(
             500,
             "GITHUB_TOKEN 환경변수가 설정되지 않았습니다. "
-            "Render Dashboard → Environment 에서 추가하세요.",
+            "VPS /opt/j-hawk/deploy/.env.flight 에 추가하세요.",
         )
     try:
-        result = _github_append(req.entries, token)
+        count, commit_sha = _github_append(req.entries, token)
     except requests.HTTPError as e:
         raise HTTPException(
             502, f"GitHub API 오류 ({e.response.status_code}): {e.response.text[:200]}"
@@ -837,13 +845,12 @@ def add_destinations(req: AddDestRequest):
     except Exception as e:
         raise HTTPException(500, f"커밋 실패: {e}")
 
-    # 도착지 매핑 변경은 모든 월 캐시에 영향 — 일괄 무효화
-    with _CACHE_LOCK:
-        _CACHE.clear()
-        snapshot = dict(_CACHE)
-    _save_disk_cache(snapshot)
-    commit_sha = (result.get("commit") or {}).get("sha", "")
-    return JSONResponse({"ok": True, "commit_sha": commit_sha, "count": len(req.entries)})
+    if count:
+        # 도착지 매핑 변경은 모든 월 캐시에 영향 — 일괄 무효화
+        with _CACHE_LOCK:
+            _CACHE.clear()
+        _save_disk_cache({})
+    return JSONResponse({"ok": True, "commit_sha": commit_sha, "count": count})
 
 
 @app.get("/healthz")
@@ -923,7 +930,7 @@ async def export_raw(start: str, end: str):
         is_completed_month = (y, m) < (today.year, today.month)
         cum = load_final_month(str(FINAL_DIR), yyyymm) if is_completed_month else pd.DataFrame()
         if len(cum) > 0:
-            part = cum[(cum["YYYY"] == y) & (cum["MM"] == m)]
+            part = attach_dest(cum[(cum["YYYY"] == y) & (cum["MM"] == m)], dest)
         else:
             raw_daily = load_daily_month(str(DAILY_DIR), yyyymm)
             # 라이브 API에서 이 월에 해당하는 행만 추출 (scheduleDateTime: 'YYYYMMDD....')

@@ -752,7 +752,7 @@
     <div class="modal" onclick="event.stopPropagation()">
       <button type="button" class="modal-close" onclick="closeAddModal()" aria-label="닫기">✕</button>
       <h2>신규 도착지 매핑 추가</h2>
-      <p>아래 도착지에 <b>국가</b>와 <b>지역</b>을 입력하고 저장하면 GitHub 레포 <code>항공편목적지.txt</code>에 커밋됩니다. Render가 감지해 재배포 후 반영됩니다.</p>
+      <p>아래 도착지에 <b>국가</b>와 <b>지역</b>을 입력하고 저장하면 GitHub 레포 <code>항공편목적지.txt</code>에 커밋됩니다. 서버가 자동 재배포된 뒤(약 1~2분) 반영됩니다.</p>
       <form id="addForm" onsubmit="submitAdd(event)">
         <table>
           <thead>
@@ -1311,7 +1311,9 @@
         const data = await res.json();
         if (res.ok && data.ok) {
           const sha = (data.commit_sha || "").slice(0, 7);
-          showResult(`✅ ${data.count}개 추가 · 커밋 ${sha}. 재배포 완료 후 반영됩니다.`, "ok");
+          showResult(data.count
+            ? `✅ ${data.count}개 추가 · 커밋 ${sha}. 재배포 완료 후 반영됩니다.`
+            : "✅ 이미 매핑돼 있습니다. 재배포가 끝나면 반영됩니다.", "ok");
           btn.textContent = "완료";
           setTimeout(() => location.reload(), 4000);
         } else {
